@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🎪 축제 주점 결제 시스템</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.7.0/ethers.umd.min.js"></script>
+    <style>
+        body { font-family: 'Pretendard', sans-serif; text-align: center; margin-top: 30px; background-color: #f0f2f5; color: #333; }
+        .container { max-width: 400px; margin: auto; }
+        .box { border: none; padding: 25px; margin: 15px auto; border-radius: 16px; background-color: white; box-shadow: 0 10px 25px rgba(0,0,0,0.05); text-align: left; }
+        h1 { font-size: 24px; margin-bottom: 20px; }
+        h3 { margin-top: 0; color: #444; font-size: 18px; border-bottom: 2px solid #f0f2f5; padding-bottom: 10px; margin-bottom: 15px; }
+        button { width: 100%; padding: 14px; font-size: 16px; cursor: pointer; border: none; border-radius: 12px; font-weight: bold; color: white; transition: 0.2s; }
+        #connectBtn { background-color: #f6851b; margin-bottom: 10px; }
+        #connectBtn:hover { background-color: #e27618; }
+        #payBtn { background-color: #007bff; margin-top: 10px; }
+        #payBtn:hover { background-color: #0056b3; }
+        #payBtn:disabled { background-color: #ccc; cursor: not-allowed; }
+        input { width: 100%; padding: 12px; margin: 8px 0 18px 0; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; font-size: 15px; }
+        label { font-size: 13px; font-weight: bold; color: #666; }
+        .status-text { font-size: 13px; margin-top: 8px; color: #007bff; font-weight: 500; text-align: center; }
+        .log-box { font-size: 12px; padding: 10px; background: #f8f9fa; border-radius: 8px; margin-top: 10px; min-height: 20px; word-break: break-all; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>🎪 대학 축제 주점</h1>
+        
+        <div class="box">
+            <button id="connectBtn">🦊 메타마스크 지갑 연결</button>
+            <div style="margin-top: 15px; font-size: 14px;">
+                내 지갑: <b id="walletAddress">연결 안 됨</b>
+            </div>
+            <p id="networkStatus" class="status-text"></p>
+        </div>
+
+        <div class="box">
+            <h3>💸 KUSDC 결제하기</h3>
+            
+            <label>결제 토큰 주소 (내 코인)</label>
+            <input type="text" id="tokenAddress" value="0x4071f7debd1B77ff4bFE210f178E479eCE65d32C" readonly style="background-color: #f9f9f9; color: #888;">
+            
+            <label>주문 금액 (KUSDC)</label>
+            <input type="number" id="payAmount" placeholder="금액 입력 (예: 15)">
+            
+            <button id="payBtn">결제하기 (승인 + 결제)</button>
+            
+            <div id="payLog" class="log-box">결제 대기 중...</div>
+        </div>
+    </div>
+
+    <script>
+        // 축제 결제 컨트랙트 주소
+        const contractAddress = "0xa8116C9d266bDAe2632060F206E23bAF6454D319"; 
+        
+        // ABI 정보
+        const contractABI = [{"inputs":[{"internalType":"address","name":"token","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"}],"name":"pay","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[],"name":"unionTaxRate","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[],"name":"merchant","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"}];
+        const erc20ABI = ["function approve(address spender, uint256 amount) public returns (bool)", "function decimals() view returns (uint8)"];
+
+        let provider, signer, contract;
+
+        // --- 지갑 연결 로직 ---
+        document.getElementById('connectBtn').addEventListener('click', async () => {
+            if (window.ethereum) {
+                try {
+                    // GIWA Sepolia 네트워크 강제 전환
+                    await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x164CE' }] });
+                    
+                    provider = new ethers.BrowserProvider(window.ethereum);
+                    signer = await provider.getSigner();
+                    
+                    document.getElementById('networkStatus').innerText = "GIWA Sepolia 연결 성공! ✅";
+                    document.getElementById('walletAddress').innerText = signer.address.substring(0,6) + "..." + signer.address.substring(38);
+                    
+                    contract = new ethers.Contract(contractAddress, contractABI, signer);
+                } catch (error) {
+                    alert("지갑 연결에 실패했습니다: " + error.message);
+                }
+            } else {
+                alert("메타마스크를 설치해주세요!");
+            }
+        });
+
+        // --- 결제 실행 로직 ---
+        document.getElementById('payBtn').addEventListener('click', async () => {
+            if (!signer) return alert("지갑을 먼저 연결해주세요!");
+
+            const tokenAddr = document.getElementById('tokenAddress').value;
+            const amount = document.getElementById('payAmount').value;
+            const logEl = document.getElementById('payLog');
+
+            if (!amount || amount <= 0) return alert("결제 금액을 입력해주세요.");
+
+            try {
+                document.getElementById('payBtn').disabled = true;
+                logEl.style.color = "#007bff";
+                
+                // 1. 토큰 단위 변환 (KUSDC는 보통 18자리 소수점)
+                const tokenContract = new ethers.Contract(tokenAddr, erc20ABI, signer);
+                const decimals = await tokenContract.decimals();
+                const parsedAmount = ethers.parseUnits(amount.toString(), decimals);
+
+                // 2. Approve (내 코인 사용 허락)
+                logEl.innerText = "1/2 단계: 코인 사용 승인 중... (메타마스크 확인)";
+                const approveTx = await tokenContract.approve(contractAddress, parsedAmount);
+                logEl.innerText = "승인 트랜잭션 전송됨. 블록 기록 대기 중...";
+                await approveTx.wait();
+
+                // 3. Pay (진짜 결제)
+                logEl.innerText = "2/2 단계: 최종 결제 진행 중... (메타마스크 확인)";
+                const payTx = await contract.pay(tokenAddr, parsedAmount);
+                logEl.innerText = "결제 트랜잭션 전송됨. 최종 확인 대기 중...";
+                await payTx.wait();
+
+                logEl.style.color = "green";
+                logEl.innerText = "🎉 결제 성공! 축제를 즐기세요!\n(Tx: " + payTx.hash.substring(0,16) + "...)";
+                alert("결제가 완료되었습니다!");
+
+            } catch (error) {
+                console.error(error);
+                logEl.style.color = "red";
+                logEl.innerText = "오류 발생: " + (error.reason || "잔액 부족 또는 사용 취소");
+            } finally {
+                document.getElementById('payBtn').disabled = false;
+            }
+        });
+    </script>
+</body>
+</html>
